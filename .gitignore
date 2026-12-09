@@ -1,0 +1,7 @@
+*
+!/.gitignore
+!/src/
+!/src/**
+__pycache__/
+*.py[cod]
+!/지하구조물_결함평가_실습보고서.docx
