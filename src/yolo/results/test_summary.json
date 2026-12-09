@@ -1,0 +1,14 @@
+{
+  "test_images": 40,
+  "primary_policy": "relative_gate",
+  "policy_sha256": "89f6e9b32ec4cc1cd3ea8760a4052071d9cf201c9c6f714e6d6ba2da73581d8d",
+  "macro_f1": {
+    "baseline_f1": 0.8834920634920636,
+    "screening_fp2": 0.9228571428571429,
+    "midpoint": 0.9228571428571429,
+    "relative_gate": 0.9343209876543209
+  },
+  "workbook_yolo_macro_f1": 0.883,
+  "primary_minus_workbook": 0.051320987654320915,
+  "primary_minus_reproduced": 0.05082892416225737
+}

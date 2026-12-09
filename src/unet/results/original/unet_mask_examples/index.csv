@@ -1,0 +1,6 @@
+﻿preview_file,image,class,IoU,ONOFF_outcome
+presence_low_iou_01.png,URT007_2022_01_14_001_6432.png,spall_detach,0.07686913181765537,TP
+presence_low_iou_02.png,URT002_2021_01_07_001_23554.png,spall_detach,0.14362523893898,TP
+presence_low_iou_03.png,URT007_2022_01_13_001_24084.png,efflorescence,0.18866673509755563,TP
+presence_low_iou_04.png,URT010_2022_02_08_001_23809.png,spall_detach,0.24536814758788517,TP
+presence_low_iou_05.png,UCT011_2021_02_12_001_7770_jpg.rf.3b8c7b272fecfca702e16e9af0383b01.png,crack,0.28196611866811316,TP
