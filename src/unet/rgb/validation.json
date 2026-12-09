@@ -1,0 +1,102 @@
+{
+  "validation_images": 40,
+  "proxy_weights": "runs/step3/weights/best.pt",
+  "proxy_sha256": "da6c1695fe9140fa3f20eccb2cb7d8e89090ea3dc3e330d9a93729deb8aa18d1",
+  "proxy_input_size": 960,
+  "proxy_conf": 0.25,
+  "proxy_nms_iou": 0.5,
+  "raw_proxy": {
+    "mIoU": 0.5399143503936544,
+    "Dice": 0.6998894527483109,
+    "classes": {
+      "crack": {
+        "IoU": 0.5381109282066052,
+        "Dice": 0.6997036668012334
+      },
+      "efflorescence": {
+        "IoU": 0.4803174816002833,
+        "Dice": 0.6489384710650591
+      },
+      "spall_detach": {
+        "IoU": 0.6013146413740748,
+        "Dice": 0.7510262203786404
+      }
+    }
+  },
+  "class_thresholds": {
+    "crack": 0.774,
+    "efflorescence": 0.799,
+    "spall_detach": 0.798
+  },
+  "shape_policy_sha256": "4f6249ee6f873131b0c98f1b12dc71a42205fca56f1d4442b830f48606428696",
+  "baseline": {
+    "mIoU": 0.5387260087605549,
+    "Dice": 0.6988973426375412,
+    "classes": {
+      "crack": {
+        "IoU": 0.5351937408520575,
+        "Dice": 0.6972328333686617
+      },
+      "efflorescence": {
+        "IoU": 0.4803174816002833,
+        "Dice": 0.6489384710650591
+      },
+      "spall_detach": {
+        "IoU": 0.6006668038293236,
+        "Dice": 0.750520723478903
+      }
+    }
+  },
+  "one_class_options": {
+    "efflorescence": {
+      "original": {
+        "IoU": 0.4803174816002833,
+        "Dice": 0.6489384710650591
+      },
+      "snap": {
+        "IoU": 0.4442281702683912,
+        "Dice": 0.6151772682648021
+      },
+      "grow": {
+        "IoU": 0.4946108972883818,
+        "Dice": 0.6618590807624063
+      }
+    },
+    "spall_detach": {
+      "original": {
+        "IoU": 0.6006668038293236,
+        "Dice": 0.750520723478903
+      },
+      "snap": {
+        "IoU": 0.564164859311175,
+        "Dice": 0.7213624010957786
+      },
+      "grow": {
+        "IoU": 0.581309279650611,
+        "Dice": 0.7352252808875577
+      }
+    }
+  },
+  "selected_rules": {
+    "efflorescence": "grow",
+    "spall_detach": "original"
+  },
+  "combined": {
+    "mIoU": 0.5434904806565877,
+    "Dice": 0.703204212536657,
+    "classes": {
+      "crack": {
+        "IoU": 0.5351937408520575,
+        "Dice": 0.6972328333686617
+      },
+      "efflorescence": {
+        "IoU": 0.4946108972883818,
+        "Dice": 0.6618590807624063
+      },
+      "spall_detach": {
+        "IoU": 0.6006668038293236,
+        "Dice": 0.750520723478903
+      }
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "calibration": "40 validation polygons only; synthetic degradation, leave-one-image-out crack width",
+  "validation_images": 40,
+  "validation_crack_images": 10,
+  "seed": "1/2/3 + 10 * sorted validation index",
+  "reference_long_edge": 480,
+  "median_crack_width": 8.947210788726807,
+  "crack_strength": 1.0,
+  "efflo_close_radius": 0.0,
+  "spall_close_radius": 1.0,
+  "synthetic_validation_iou": {
+    "1": {
+      "0": 0.6514454796273341,
+      "0.5": 0.6842136042373306,
+      "1": 0.701317527577156
+    },
+    "2": {
+      "0": 0.8648058299344712,
+      "1": 0.8645024488026407,
+      "2": 0.8636738700392425,
+      "4": 0.8615946205571566,
+      "8": 0.8533003123549293
+    },
+    "3": {
+      "0": 0.8738990236092633,
+      "1": 0.8739269999278655,
+      "2": 0.8737735874566784,
+      "4": 0.8729855857720815,
+      "8": 0.8663364131257963
+    }
+  }
+}
