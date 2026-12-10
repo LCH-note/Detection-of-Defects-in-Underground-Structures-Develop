@@ -1,0 +1,18 @@
+{
+  "model": "hybrid",
+  "best_epoch": 9,
+  "epochs": 15,
+  "val_mIoU": 0.16397665329612296,
+  "train_images": 133,
+  "validation_images": 40,
+  "batch_size": 2,
+  "seed": 42,
+  "input_size": [
+    512,
+    288
+  ],
+  "learning_rates": [
+    6e-05,
+    0.0003
+  ]
+}
