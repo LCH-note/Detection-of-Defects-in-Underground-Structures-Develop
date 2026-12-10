@@ -1,0 +1,18 @@
+{
+  "model": "segformer",
+  "best_epoch": 24,
+  "epochs": 24,
+  "val_mIoU": 0.5134036311048873,
+  "train_images": 133,
+  "validation_images": 40,
+  "batch_size": 6,
+  "seed": 42,
+  "input_size": [
+    512,
+    288
+  ],
+  "learning_rates": [
+    6e-05,
+    0.0003
+  ]
+}

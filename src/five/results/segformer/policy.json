@@ -1,0 +1,11 @@
+{
+  "name": "segformer",
+  "weights_sha256": "15a7ff2d23c402b021aa1aca747c1ed1a62e850b89e58494fc0f701bf50ef566",
+  "pixel": 1.0,
+  "presence": {
+    "crack": 0.001,
+    "efflorescence": 0.896,
+    "spall_detach": 0.825
+  },
+  "validation_mIoU": 0.5523887833354167
+}

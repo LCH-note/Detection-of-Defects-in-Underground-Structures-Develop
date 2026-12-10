@@ -1,0 +1,11 @@
+{
+  "name": "unet",
+  "weights_sha256": "2c14a3555bf961f6b9f1ec35400df1de0d53f63d5b2e3ec123dccf422a94aa39",
+  "pixel": 0.5,
+  "presence": {
+    "crack": 0.724,
+    "efflorescence": 0.851,
+    "spall_detach": 0.74
+  },
+  "validation_mIoU": 0.4772109374975848
+}

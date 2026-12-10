@@ -1,0 +1,18 @@
+{
+  "model": "deeplab",
+  "best_epoch": 6,
+  "epochs": 12,
+  "val_mIoU": 0.3649209740535242,
+  "train_images": 133,
+  "validation_images": 40,
+  "batch_size": 8,
+  "seed": 42,
+  "input_size": [
+    512,
+    288
+  ],
+  "learning_rates": [
+    6e-05,
+    0.001
+  ]
+}
