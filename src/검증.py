@@ -78,6 +78,11 @@ def main():
     check("U-Net++ auxiliary Macro F1",
           presence_f1(read_csv(unet / "presence_test_cases.csv"), "pred", "gt"),
           presence["macro_f1"], workbook["D5"])
+    followup = json.loads((unet / "refinement_summary.json").read_text(encoding="utf-8"))
+    for stage in ("geometry", "final"):
+        miou, dice = pixel_scores(read_csv(unet / f"{stage}_per_image.csv"))
+        check(f"U-Net++ {stage} mIoU", miou, followup["stages"][stage]["mIoU"], workbook["B5"])
+        check(f"U-Net++ {stage} Dice", dice, followup["stages"][stage]["Dice"], workbook["C5"])
 
 
 if __name__ == "__main__":

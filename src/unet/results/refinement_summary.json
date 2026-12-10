@@ -1,0 +1,25 @@
+{
+  "test_images": 40,
+  "stages": {
+    "geometry": {
+      "mIoU": 0.42648861822724693,
+      "Dice": 0.5922227605863218
+    },
+    "final": {
+      "mIoU": 0.42475791914114386,
+      "Dice": 0.5906332361411608
+    }
+  },
+  "rgb_rules": {
+    "efflorescence": "grow",
+    "spall_detach": "original"
+  },
+  "delta_vs_sheet": {
+    "mIoU": 0.01975791914114383,
+    "Dice": 0.023633236141160863
+  },
+  "delta_vs_original": {
+    "mIoU": 0.019639471628537852,
+    "Dice": 0.023463395639416684
+  }
+}
