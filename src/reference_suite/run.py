@@ -1,0 +1,316 @@
+"""수업의 모델 다섯 종을 각 실행 폴더에서 순서대로 학습하고 시험한다."""
+import argparse
+import csv
+import hashlib
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PROJECT = HERE.parents[1]
+REFERENCE = PROJECT / "실행실습/실험코드_참고용"
+RUNTIME = HERE.parent / "five/.runtime"
+WORK = HERE.parent / "segformer_reference/work"
+YOLO_BASE = PROJECT.parent / "Practical_3/YOLO model/yolov8s-seg.pt"
+MODELS = {"deeplab": "DeepLabv3Plus", "segformer": "SegFormer_B2",
+          "unet": "UnetPlusPlus_ResNet34_960", "yolo": "YOLOv8s_Seg_rerun_20261111",
+          "hybrid": "Hybrid_Segmentor_960_final"}
+os.chdir(WORK.parent)
+sys.path[:0] = [str(REFERENCE), str(RUNTIME / "packages")]
+os.environ.update(HF_HOME=str(RUNTIME / "hf-reference"), HF_HUB_OFFLINE="1",
+                  YOLO_CONFIG_DIR=str(WORK / "config"), YOLO_OFFLINE="true")
+
+# Windows의 DataLoader 자식 프로세스도 참고 클래스의 전역 경로를 초기화한다.
+import comparison_experiment as ref
+
+ref.DATA_ROOT = Path("work")
+ref.SEMANTIC_ROOT = Path("work/semantic_gt")
+
+
+def load_source(filename, name, edits):
+    path = REFERENCE / filename
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    code = path.read_text(encoding="utf-8")
+    for before, after in edits:
+        if before not in code:
+            raise ValueError(f"참고 코드에서 적용 위치를 찾지 못했습니다: {path.name}")
+        code = code.replace(before, after)
+    sys.modules[name] = module
+    exec(compile(code, str(path), "exec"), vars(module))
+    return module
+
+
+def configure(args, folder):
+    import evaluate_onoff_confidence as onoff
+    import torch
+
+    onoff.DATA_ROOT = ref.DATA_ROOT
+    onoff.GT_ROOT = ref.SEMANTIC_ROOT
+    ref.WORKERS = args.workers
+    onoff.OUT_ROOT = folder / "onoff"
+    torch.hub.set_dir(str(WORK / "torch"))
+    if args.model == "segformer":
+        def local_segformer():
+            return ref.SegformerForSemanticSegmentation.from_pretrained(
+                RUNTIME / "weights", num_labels=ref.NUM_CLASSES, ignore_mismatched_sizes=True,
+                local_files_only=True)
+        ref.build_segformer = local_segformer
+    if args.model == "unet":
+        unet = load_source("06_unetplusplus_960.py", "reference_unet", [
+            ("import resource\n", "import psutil\n"),
+            ("resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024 * 1024)",
+             "psutil.Process().memory_info().peak_wset / 1024**3"),
+            ('ROOT / "model_comparison" / "dataset"', 'Path("work")'),
+            ('ROOT / "model_comparison" / "semantic_gt"', 'Path("work/semantic_gt")'),
+            ("if not args.resume and (LAST.exists() or BEST.exists()):",
+             "if not args.resume and LAST.exists():")])
+        unet.OUT = folder
+        unet.BEST, unet.LAST, unet.HISTORY = (folder / f for f in ("best.pt", "last.pt", "history.csv"))
+        unet.PRED_DIR = folder / "test_pred_semantic_masks"
+        return ref, onoff, unet
+    if args.model == "hybrid":
+        import hybrid_reference as hybrid
+        torch.set_float32_matmul_precision("high")
+        hybrid.configure(folder, args.batch, args.workers)
+        onoff.import_source = lambda *unused: hybrid
+        return ref, onoff, hybrid
+    if args.model == "yolo":
+        yolo = load_source("01_yolo_960.py", "reference_yolo", [
+            ("ROOT = find_root()", 'ROOT = Path(".")'),
+            ('YOLO("yolov8s-seg.pt")', 'YOLO(str(INITIAL_WEIGHTS))'),
+            ('project=str(OUTPUT_ROOT / "train")', 'project=str((OUTPUT_ROOT / "train").resolve())'),
+            ('project=str(OUTPUT_ROOT / "instance_eval")', 'project=str((OUTPUT_ROOT / "instance_eval").resolve())'),
+            ("if RUN_DIR.exists():", "if LAST_PT.exists():")])
+        yolo.DATA_ROOT, yolo.DATA_YAML, yolo.SEMANTIC_ROOT = (
+            Path("work"), WORK / "data.yaml", Path("work/semantic_gt"))
+        yolo.OUTPUT_ROOT, yolo.RUN_DIR = folder, folder / "train/comparison"
+        yolo.WEIGHTS_DIR = yolo.RUN_DIR / "weights"
+        yolo.BEST_PT, yolo.LAST_PT = (yolo.WEIGHTS_DIR / f for f in ("best.pt", "last.pt"))
+        yolo.EVAL_DIR = folder / "common_semantic_eval"
+        yolo.BATCH, yolo.WORKERS, yolo.INITIAL_WEIGHTS = args.batch, args.workers, YOLO_BASE
+        onoff.import_source = lambda *unused: yolo
+        return ref, onoff, yolo
+    return ref, onoff, ref
+
+
+def save_json(value, path):
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+    temporary.replace(path)
+
+
+def read_rows(path):
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        return list(csv.DictReader(stream))
+
+
+def semantic_confidence(ref, onoff, name, kind, builder, best):
+    import numpy as np
+    import torch
+    model = builder().to(ref.DEVICE).eval()
+    model.load_state_dict(torch.load(best, map_location="cpu", weights_only=True)["model"])
+    rows = []
+    with torch.inference_mode():
+        for split in ("val", "test"):
+            for sample in ref.ConcreteDataset(split):
+                path = Path(sample["path"])
+                gt = onoff.ground_truth(split, path.stem)
+                x = sample["image"].unsqueeze(0).to(ref.DEVICE)
+                logits = ref.forward_model(model, x, kind)[0].float().cpu().numpy()
+                pred = ref.restore_prediction(logits.argmax(axis=0).astype(np.uint8), sample["meta"])
+                probs = onoff.original_probabilities(logits, sample["meta"])
+                rows.append(onoff.make_row(split, path, gt, onoff.semantic_scores(pred, probs),
+                                           "max_component_mean_softmax"))
+    onoff.evaluate_model(name, rows)
+
+
+def train_yolo(yolo):
+    from ultralytics import YOLO
+    from ultralytics.models.yolo.segment import SegmentationTrainer
+
+    class AtomicTrainer(SegmentationTrainer):
+        def save_model(self):
+            last, best = self.last, self.best
+            self.last, self.best = last.with_suffix(".tmp"), best.with_suffix(".tmp")
+            try:
+                saved = super().save_model()
+                if saved:
+                    if self.best_fitness == self.fitness:
+                        self.best.replace(best)
+                    self.last.replace(last)
+                    if self.stop:
+                        save_json({"epoch": self.epoch + 1}, yolo.OUTPUT_ROOT / "trained.json")
+                return saved
+            finally:
+                self.last, self.best = last, best
+
+        def final_eval(self):
+            # 별도 시험 단계에서 best.pt를 읽는다. 학습 상태는 파일에 유지한다.
+            pass
+
+    class ResumableYOLO(YOLO):
+        def train(self, **kwargs):
+            if kwargs.get("resume"):
+                kwargs.update(data=str(yolo.DATA_YAML), save_dir=str(yolo.RUN_DIR.resolve()))
+            return super().train(trainer=AtomicTrainer, **kwargs)
+
+    yolo.YOLO = ResumableYOLO
+    yolo.train("resume" if yolo.LAST_PT.exists() else "train")
+
+
+def run_model(args, folder, ref, onoff, source):
+    import checkpoints
+    import torch
+    kind, name = args.model, MODELS[args.model]
+    trained = folder / "trained.json"
+    pixels = folder / "test_summary.csv"
+    if kind in ("deeplab", "segformer"):
+        ref.OUT_ROOT = folder.parent
+        builder = ref.build_deeplab if kind == "deeplab" else ref.build_segformer
+        best = folder / "best.pt"
+        if not trained.exists():
+            checkpoints.train(ref, kind, name, folder, args.batch, args.workers, builder)
+            save_json({"checkpoint": best.name}, trained)
+        torch.cuda.empty_cache()
+        ref.test_semantic(kind, name, best)
+        semantic_confidence(ref, onoff, name, kind, builder, best)
+    elif kind == "unet":
+        source.verify_data()
+        source.set_seed()
+        evaluate = source.evaluate_best
+        if not trained.exists():
+            source.evaluate_best = lambda: None
+            source.train(argparse.Namespace(batch_size=args.batch, workers=args.workers, accum_steps=2,
+                                            epochs=60, patience=8, lr=1.5e-4,
+                                            resume=source.LAST.exists(), stop_after_epoch=None))
+            save_json({"checkpoint": source.BEST.name}, trained)
+        evaluate()
+    elif kind == "yolo":
+        yolo = source
+        yolo.check_data()
+        if not trained.exists():
+            train_yolo(yolo)
+            save_json({"checkpoint": yolo.BEST_PT.name}, trained)
+        torch.cuda.empty_cache()
+        yolo.evaluate()
+        onoff.evaluate_model(name, onoff.infer_yolo())
+        pixels = yolo.EVAL_DIR / "test_summary_common.csv"
+    else:
+        if not trained.exists():
+            source.main()
+            save_json({"checkpoint": source.BEST_PT.name}, trained)
+
+        def check_pixel_miou(_name, matrix):
+            import numpy as np
+            reproduced = ref.calculate_metrics(matrix)[1]["mIoU"]
+            np.testing.assert_allclose(reproduced, float(read_rows(pixels)[0]["mIoU"]), rtol=0, atol=1e-4)
+
+        onoff.verify_pixel_miou = check_pixel_miou
+        onoff.evaluate_model(name, onoff.infer_hybrid())
+    pixel = read_rows(pixels)[0]
+    scores = read_rows(folder / "onoff" / name / "onoff_test_summary_val_thresholds.csv")
+    config = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
+    result = dict(model=name, train_images=3973, test_images=40, batch=args.batch, workers=args.workers,
+                  mIoU=float(pixel["mIoU"]), Dice=float(pixel["Dice"]),
+                  macro_F1=sum(float(row["f1"]) for row in scores) / len(scores),
+                  source_overlap=config["source_overlap"])
+    save_json(result, folder / "summary.json")
+    print(f"[DONE] {folder / 'summary.json'}", flush=True)
+
+
+def data_settings(args):
+    from collections import Counter
+    manifest = WORK / "manifest.csv"
+    rows = read_rows(manifest)
+    counts = Counter(row["split"] for row in rows)
+    if counts != {"train": 3973, "val": 40, "test": 40}:
+        raise ValueError(f"데이터 개수가 참고 코드와 다릅니다: {counts}")
+    source_counts = Counter(row["source_id"] for row in rows if row["split"] == "train")
+    overlap = {split: {row["source_id"]: source_counts[row["source_id"]] for row in rows
+                       if row["split"] == split and row["source_id"] in source_counts}
+               for split in ("val", "test")}
+    return dict(batch=args.batch, workers=args.workers, counts=dict(counts), source_overlap=overlap,
+                manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest())
+
+
+def worker(args, folder):
+    import torch
+    if not torch.cuda.is_available():
+        raise RuntimeError("기존 Practical_3 CUDA Python 환경으로 실행하세요.")
+    ref, onoff, source = configure(args, folder)
+    ref.verify_dataset_counts()
+    config = data_settings(args)
+    if args.stage == "check":
+        check_models(args, ref, source)
+        print(f"[READY] {MODELS[args.model]}", flush=True)
+        return
+    settings = folder / "settings.json"
+    if settings.exists() and json.loads(settings.read_text(encoding="utf-8")) != config:
+        raise ValueError("저장된 배치·워커·데이터 설정이 다릅니다. 기존 설정 또는 새 --run 이름을 사용하세요.")
+    if (folder / "summary.json").exists():
+        print(f"[SKIP] {MODELS[args.model]} 시험 완료", flush=True)
+        return
+    folder.mkdir(parents=True, exist_ok=True)
+    save_json(config, settings)
+    run_model(args, folder, ref, onoff, source)
+
+
+def check_models(args, ref, source):
+    from torch.utils.data import DataLoader
+
+    kind = args.model
+    if kind == "yolo":
+        source.check_data()
+        model = source.YOLO(str(YOLO_BASE)).model
+    elif kind == "hybrid":
+        source.verify_dataset()
+        model = source.build_model()
+    elif kind == "unet":
+        source.verify_data()
+        model = source.build_model(pretrained=True)
+    else:
+        model = ref.build_deeplab() if kind == "deeplab" else ref.build_segformer()
+    print(f"parameters={sum(p.numel() for p in model.parameters()):,}")
+    if kind in ("deeplab", "hybrid"):
+        dataset = source.HybridTrainDataset("train") if kind == "hybrid" else ref.ConcreteDataset("train", training=True)
+        loader = DataLoader(dataset, batch_size=args.batch, num_workers=args.workers, drop_last=True)
+        sample = next(iter(loader))
+        images = sample[0] if kind == "hybrid" else sample["image"]
+        print(f"DataLoader: workers={args.workers}, batch_shape={tuple(images.shape)}", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("stage", choices=("check", "run"))
+    parser.add_argument("--model", choices=("all", *MODELS), default="all")
+    parser.add_argument("--run", default="reference-3973")
+    parser.add_argument("--batch", type=int, default=2)
+    parser.add_argument("--workers", type=int, default=4)
+    args = parser.parse_args()
+    if Path(args.run).name != args.run or args.run in (".", "..") or args.batch < 1 or args.workers < 0:
+        parser.error("단일 실행 폴더 이름, 양수 배치, 0 이상의 워커를 지정하세요.")
+    root = HERE / "runs" / args.run
+    if args.model != "all":
+        worker(args, Path(os.path.relpath(root / MODELS[args.model])))
+        return
+    for model in MODELS:
+        command = [sys.executable, "-B", "-u", str(Path(__file__).resolve()), args.stage,
+                   "--model", model, "--run", args.run, "--batch", str(args.batch),
+                   "--workers", str(args.workers)]
+        subprocess.run(command, check=True)
+    if args.stage == "run":
+        results = [json.loads((root / n / "summary.json").read_text(encoding="utf-8")) for n in MODELS.values()]
+        save_json(results, root / "summary.json")
+        print(f"[ALL DONE] {root / 'summary.json'}", flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\n중단했습니다. 같은 실행 명령으로 마지막 체크포인트부터 재개합니다.", flush=True)
+        raise SystemExit(130)
