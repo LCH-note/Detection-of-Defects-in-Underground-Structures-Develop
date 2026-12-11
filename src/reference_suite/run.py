@@ -9,29 +9,46 @@ import subprocess
 import sys
 from pathlib import Path
 
+from ablation import MODEL_FOLDERS as MODELS, augment_image
+
 HERE = Path(__file__).resolve().parent
 PROJECT = HERE.parents[1]
 REFERENCE = PROJECT / "실행실습/실험코드_참고용"
 RUNTIME = HERE.parent / "five/.runtime"
-WORK = HERE.parent / "segformer_reference/work"
+SHARED_WORK = HERE.parent / "segformer_reference/work"
+WORK = SHARED_WORK.with_name(os.environ.get("REFERENCE_SUITE_DATA", "work"))
+TRAIN_COUNT = {"work": 3973, "work-3918": 3918}[WORK.name]
+VARIANT = os.environ.get("REFERENCE_SUITE_VARIANT", "baseline")
 YOLO_BASE = PROJECT.parent / "Practical_3/YOLO model/yolov8s-seg.pt"
 DEFAULT_IMG_SIZE = 960
 DEFAULT_EPOCHS = 30
 IMG_SIZE_ENV = "REFERENCE_SUITE_IMG_SIZE"
-MODELS = {"deeplab": "DeepLabv3Plus", "segformer": "SegFormer_B2",
-          "unet": "UnetPlusPlus_ResNet34_960", "yolo": "YOLOv8s_Seg_rerun_20261111",
-          "hybrid": "Hybrid_Segmentor_960_final"}
 os.chdir(WORK.parent)
 sys.path[:0] = [str(REFERENCE), str(RUNTIME / "packages")]
 os.environ.update(HF_HOME=str(RUNTIME / "hf-reference"), HF_HUB_OFFLINE="1",
-                  YOLO_CONFIG_DIR=str(WORK / "config"), YOLO_OFFLINE="true")
+                  YOLO_CONFIG_DIR=str(SHARED_WORK / "config"), YOLO_OFFLINE="true")
 
 # Windows의 DataLoader 자식 프로세스도 참고 클래스의 전역 경로를 초기화한다.
 import comparison_experiment as ref
 
-ref.DATA_ROOT = Path("work")
-ref.SEMANTIC_ROOT = Path("work/semantic_gt")
+ref.DATA_ROOT = Path(WORK.name)
+ref.SEMANTIC_ROOT = ref.DATA_ROOT / "semantic_gt"
 ref.IMG_SIZE = int(os.environ.get(IMG_SIZE_ENV, DEFAULT_IMG_SIZE))
+
+
+if VARIANT == "augment":
+    original_augmentation = ref.augmentation
+
+    def augment(image, mask):
+        image, mask = original_augmentation(image, mask)
+        return augment_image(image), mask
+
+    ref.augmentation = augment
+
+
+def dice_weighted_loss(logits, target):
+    ce = ref.F.cross_entropy(logits, target, ignore_index=ref.IGNORE_INDEX)
+    return ce + ref.dice_loss(logits, target)
 
 
 def load_source(filename, name, edits):
@@ -58,8 +75,10 @@ def configure(args, folder):
     ref.IMG_SIZE = args.img_size
     ref.EPOCHS = args.epochs
     ref.WORKERS = args.workers
+    if VARIANT == "loss":
+        ref.segmentation_loss = dice_weighted_loss
     onoff.OUT_ROOT = folder / "onoff"
-    torch.hub.set_dir(str(WORK / "torch"))
+    torch.hub.set_dir(str(SHARED_WORK / "torch"))
     if args.model == "segformer":
         def local_segformer():
             return ref.SegformerForSemanticSegmentation.from_pretrained(
@@ -71,10 +90,11 @@ def configure(args, folder):
             ("import resource\n", "import psutil\n"),
             ("resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024 * 1024)",
              "psutil.Process().memory_info().peak_wset / 1024**3"),
-            ('ROOT / "model_comparison" / "dataset"', 'Path("work")'),
-            ('ROOT / "model_comparison" / "semantic_gt"', 'Path("work/semantic_gt")'),
+            ('ROOT / "model_comparison" / "dataset"', f"Path({str(ref.DATA_ROOT)!r})"),
+            ('ROOT / "model_comparison" / "semantic_gt"', f"Path({ref.SEMANTIC_ROOT.as_posix()!r})"),
+            ('"train": 3973', f'"train": {TRAIN_COUNT}'),
             ('print("[Data] train=3973 val=40 test=40, 960 px, 4 classes"',
-             'print(f"[Data] train=3973 val=40 test=40, {IMG_SIZE} px, 4 classes"'),
+             f'print(f"[Data] train={TRAIN_COUNT} val=40 test=40, {{IMG_SIZE}} px, 4 classes"'),
             ("if not args.resume and (LAST.exists() or BEST.exists()):",
              "if not args.resume and LAST.exists():")])
         unet.OUT = folder
@@ -87,17 +107,21 @@ def configure(args, folder):
         torch.set_float32_matmul_precision("high")
         hybrid.configure(folder, args.batch, args.workers, args.img_size)
         hybrid.EPOCHS = args.epochs
+        if VARIANT == "loss":
+            hybrid.DICE_WEIGHT = 1.0
         onoff.import_source = lambda *unused: hybrid
         return ref, onoff, hybrid
     if args.model == "yolo":
         yolo = load_source("01_yolo_960.py", "reference_yolo", [
             ("ROOT = find_root()", 'ROOT = Path(".")'),
             ('YOLO("yolov8s-seg.pt")', 'YOLO(str(INITIAL_WEIGHTS))'),
+            ('("train", 3973)', '("train", TRAIN_COUNT)'),
             ('project=str(OUTPUT_ROOT / "train")', 'project=str((OUTPUT_ROOT / "train").resolve())'),
             ('project=str(OUTPUT_ROOT / "instance_eval")', 'project=str((OUTPUT_ROOT / "instance_eval").resolve())'),
             ("if RUN_DIR.exists():", "if LAST_PT.exists():")])
+        yolo.TRAIN_COUNT = TRAIN_COUNT
         yolo.DATA_ROOT, yolo.DATA_YAML, yolo.SEMANTIC_ROOT = (
-            Path("work"), WORK / "data.yaml", Path("work/semantic_gt"))
+            ref.DATA_ROOT, WORK / "data.yaml", ref.SEMANTIC_ROOT)
         yolo.OUTPUT_ROOT, yolo.RUN_DIR = folder, folder / "train/comparison"
         yolo.WEIGHTS_DIR = yolo.RUN_DIR / "weights"
         yolo.BEST_PT, yolo.LAST_PT = (yolo.WEIGHTS_DIR / f for f in ("best.pt", "last.pt"))
@@ -169,6 +193,9 @@ def train_yolo(yolo):
         def train(self, **kwargs):
             if kwargs.get("resume"):
                 kwargs.update(data=str(yolo.DATA_YAML), save_dir=str(yolo.RUN_DIR.resolve()), imgsz=yolo.IMG_SIZE)
+            elif TRAIN_COUNT == 3918:
+                kwargs.update(hsv_v=0.40 if VARIANT == "augment" else 0.25,
+                              cls=0.75 if VARIANT == "loss" else 0.50)
             return super().train(trainer=AtomicTrainer, **kwargs)
 
     yolo.YOLO = ResumableYOLO
@@ -227,11 +254,14 @@ def run_model(args, folder, ref, onoff, source):
     pixel = read_rows(pixels)[0]
     scores = read_rows(folder / "onoff" / name / "onoff_test_summary_val_thresholds.csv")
     config = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
-    result = dict(model=name, train_images=3973, test_images=40, batch=args.batch, workers=args.workers,
+    result = dict(model=name, train_images=config["counts"]["train"], test_images=config["counts"]["test"],
+                  batch=args.batch, workers=args.workers,
                   img_size=args.img_size, epochs=args.epochs,
                   mIoU=float(pixel["mIoU"]), Dice=float(pixel["Dice"]),
                   macro_F1=sum(float(row["f1"]) for row in scores) / len(scores),
                   source_overlap=config["source_overlap"])
+    if TRAIN_COUNT == 3918:
+        result["variant"] = VARIANT
     save_json(result, folder / "summary.json")
     print(f"[DONE] {folder / 'summary.json'}", flush=True)
 
@@ -241,15 +271,27 @@ def data_settings(args):
     manifest = WORK / "manifest.csv"
     rows = read_rows(manifest)
     counts = Counter(row["split"] for row in rows)
-    if counts != {"train": 3973, "val": 40, "test": 40}:
+    if counts != {"train": TRAIN_COUNT, "val": 40, "test": 40}:
         raise ValueError(f"데이터 개수가 참고 코드와 다릅니다: {counts}")
     source_counts = Counter(row["source_id"] for row in rows if row["split"] == "train")
     overlap = {split: {row["source_id"]: source_counts[row["source_id"]] for row in rows
                        if row["split"] == split and row["source_id"] in source_counts}
                for split in ("val", "test")}
-    return dict(batch=args.batch, workers=args.workers, img_size=args.img_size, epochs=args.epochs,
-                counts=dict(counts), source_overlap=overlap,
-                manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest())
+    config = dict(batch=args.batch, workers=args.workers, img_size=args.img_size, epochs=args.epochs,
+                  counts=dict(counts), source_overlap=overlap,
+                  manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest())
+    if TRAIN_COUNT == 3918:
+        assert not any(overlap.values()), f"평가 영상과 학습 원천 ID 중복: {overlap}"
+        for split in counts:
+            names = {row["image"] for row in rows if row["split"] == split}
+            paths = ref.list_images(ref.DATA_ROOT / "images" / split)
+            assert {path.name for path in paths} == names, f"{split} 영상 목록 불일치"
+            stems = {Path(name).stem for name in names}
+            for kind, suffix in (("semantic_gt", "png"), ("labels", "txt")):
+                files = (WORK / kind / split).glob(f"*.{suffix}")
+                assert {path.stem for path in files} == stems, f"{split} {kind} 목록 불일치"
+        config["variant"] = VARIANT
+    return config
 
 
 def worker(args, folder):
@@ -257,7 +299,8 @@ def worker(args, folder):
     if not torch.cuda.is_available():
         raise RuntimeError("기존 Practical_3 CUDA Python 환경으로 실행하세요.")
     ref, onoff, source = configure(args, folder)
-    ref.verify_dataset_counts()
+    if TRAIN_COUNT == 3973:
+        ref.verify_dataset_counts()
     config = data_settings(args)
     print(f"Input: {args.img_size}×{args.img_size}", flush=True)
     print(f"Max epochs: {args.epochs}", flush=True)
@@ -296,7 +339,7 @@ def check_models(args, ref, source):
     else:
         model = ref.build_deeplab() if kind == "deeplab" else ref.build_segformer()
     print(f"parameters={sum(p.numel() for p in model.parameters()):,}")
-    if kind in ("deeplab", "hybrid"):
+    if kind != "yolo":
         dataset = source.HybridTrainDataset("train") if kind == "hybrid" else ref.ConcreteDataset("train", training=True)
         loader = DataLoader(dataset, batch_size=args.batch, num_workers=args.workers, drop_last=True)
         sample = next(iter(loader))

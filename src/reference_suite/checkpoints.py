@@ -55,8 +55,16 @@ def train(ref, kind, name, folder, batch, workers, builder):
                             drop_last=True)
     valid_data = DataLoader(ref.ConcreteDataset("val"), batch_size=1, num_workers=workers,
                             pin_memory=True, persistent_workers=bool(workers))
+    pooled_norms = []
+    if kind == "deeplab" and batch == 1:
+        from segmentation_models_pytorch.decoders.deeplabv3.decoder import ASPPPooling
+
+        pooled_norms = [layer[2] for layer in model.decoder.modules() if isinstance(layer, ASPPPooling)]
     for epoch in range(first, ref.EPOCHS + 1):
         model.train()
+        # 전역 평균 풀링 뒤 1×1 특징에는 단일 샘플의 배치 통계를 사용할 수 없다.
+        for layer in pooled_norms:
+            layer.eval()
         losses = []
         for step, sample in enumerate(train_data, 1):
             images = sample["image"].to(ref.DEVICE, non_blocking=True)

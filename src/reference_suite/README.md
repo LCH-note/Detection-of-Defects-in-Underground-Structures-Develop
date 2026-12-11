@@ -1,5 +1,29 @@
 # 참고 코드로 다섯 모델 재학습
 
+## 중복 제거 학습과 개선 방법 비교
+
+VS Code의 PowerShell 터미널을 프로젝트 루트에서 연다. 아래 첫 명령은 준비된 수업용 데이터에서 시험 영상과 원천 ID가 같은 학습 파일 55개를 빼고, 별도 폴더 `src/segformer_reference/work-3918`에 복사한다. 검증과 시험은 각각 기존 40장을 유지한다. 준비된 3,973장 폴더가 없다면 문서 끝의 데이터 준비 명령을 먼저 실행한다.
+
+```powershell
+$pythonExe = '../Practical_3/.venv/Scripts/python.exe'
+& $pythonExe -B -u src/reference_suite/ablation.py check --variant baseline
+& $pythonExe -B -u src/reference_suite/ablation.py run
+```
+
+모든 실험에 학습 영상 3,918장, 입력 640×640, 최대 30에포크, 학습 워커 4, 조기 종료 기준 8에포크를 적용한다. 배치는 DeepLabv3+ 1, SegFormer-B2 1, U-Net++ 2, YOLOv8s-Seg 4, Hybrid Segmentor 1이다. DeepLabv3+는 배치 1로 학습할 수 있도록 ASPP 전역 풀링 뒤의 BatchNorm에 저장된 통계를 사용한다.
+
+| 실행 이름 | 의미 분할 모델 네 종 | YOLOv8s-Seg |
+|---|---|---|
+| `baseline` | 참고 코드의 증강과 손실 유지 | 참고 코드의 증강과 손실 유지 |
+| `augment` | 학습 영상에만 무작위 감마 보정 추가(0.7~1.5) | 밝기 증강 `hsv_v` 0.25 → 0.40 |
+| `loss` | 전경 Dice 손실 가중치 0.5 → 1.0 | 분류 손실 가중치 `cls` 0.50 → 0.75 |
+
+각 실험은 같은 초기 가중치에서 시작한다. 한 명령이 실험 3종과 모델 5종을 순차 실행한다. 중단 뒤 같은 명령을 실행하면 시험 완료 모델을 건너뛰고 마지막 체크포인트부터 진행한다. 일부만 실행하려면 `run --variant augment --model yolo`처럼 지정한다.
+
+완료된 15건의 mIoU, Dice, ON/OFF Macro F1은 `src/reference_suite/runs/dedup-640-comparison.csv`에 모인다. 개별 실행을 마친 뒤에는 `ablation.py compare`로도 만들 수 있다. `delta_course_*`는 수업 기준치와의 차이이고, `delta_baseline_*`는 동일한 3,918장 조건 안의 기준 실험과의 차이다. 원천 중복 제거와 해상도 등의 조건이 수업 기준치와 다르므로 증강이나 손실 변경의 효과는 `delta_baseline_*`로 읽는다. 결과는 단일 시드의 비교다.
+
+## 기존 3,973장 참고 실행
+
 현재 PC에서 VS Code로 프로젝트 루트를 열고 PowerShell 터미널을 사용한다.
 
 ```powershell

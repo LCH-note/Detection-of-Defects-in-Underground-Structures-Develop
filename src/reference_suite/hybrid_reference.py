@@ -6,6 +6,7 @@ from pathlib import Path
 from torch.nn.attention import SDPBackend, sdpa_kernel
 from torch.utils.checkpoint import checkpoint
 
+from ablation import augment_image
 from checkpoints import restore_rng, rng_state, save_file
 
 REFERENCE = Path(__file__).resolve().parents[2] / "실행실습/실험코드_참고용"
@@ -17,10 +18,18 @@ code = code.replace("torch.save(", "save_file(").replace("map_location=DEVICE", 
 code = code.replace('"960x960 | Stable Resume]"', 'f"{IMG_SIZE}x{IMG_SIZE} | Stable Resume]"')
 code = code.replace('"[960x960 forward sanity test]"', 'f"[{IMG_SIZE}x{IMG_SIZE} forward sanity test]"')
 code = code.replace('"960x960 4-class forward test: OK"', 'f"{IMG_SIZE}x{IMG_SIZE} 4-class forward test: OK"')
+DATA_FOLDER = os.environ.get("REFERENCE_SUITE_DATA", "work")
+if DATA_FOLDER == "work-3918":
+    code = code.replace('"train": 3973', '"train": 3918')
+if os.environ.get("REFERENCE_SUITE_VARIANT") == "augment":
+    transform = "        (\n            image_lb,\n            mask_lb,\n            _,"
+    assert code.count(transform) == 1
+    code = code.replace(transform, '        if self.split == "train":\n'
+                                   "            image_rgb = augment_image(image_rgb)\n" + transform)
 exec(compile(code, str(source), "exec"))
 
 IMG_SIZE = int(os.environ.get("REFERENCE_SUITE_IMG_SIZE", IMG_SIZE))
-DATA_ROOT = Path("work")
+DATA_ROOT = Path(DATA_FOLDER)
 SEMANTIC_ROOT = DATA_ROOT / "semantic_gt"
 HYBRID_DIR = REFERENCE / "Hybrid-Segmentor"
 original_builder = build_model
