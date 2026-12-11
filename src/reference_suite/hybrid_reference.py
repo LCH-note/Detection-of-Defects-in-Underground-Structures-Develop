@@ -1,5 +1,6 @@
 """Windows 경로와 GPU 메모리에 맞춰 Hybrid 참고 구현을 불러온다."""
 from functools import partial
+import os
 from pathlib import Path
 
 from torch.nn.attention import SDPBackend, sdpa_kernel
@@ -13,8 +14,12 @@ code = source.read_text(encoding="utf-8")
 code = code.replace('ROOT = Path("/home/dilab/Desktop/gunsul")', 'ROOT = Path(".")')
 code = code.replace("OUT_DIR.mkdir(\n    parents=True,\n    exist_ok=True,\n)", "")
 code = code.replace("torch.save(", "save_file(").replace("map_location=DEVICE", 'map_location="cpu"')
+code = code.replace('"960x960 | Stable Resume]"', 'f"{IMG_SIZE}x{IMG_SIZE} | Stable Resume]"')
+code = code.replace('"[960x960 forward sanity test]"', 'f"[{IMG_SIZE}x{IMG_SIZE} forward sanity test]"')
+code = code.replace('"960x960 4-class forward test: OK"', 'f"{IMG_SIZE}x{IMG_SIZE} 4-class forward test: OK"')
 exec(compile(code, str(source), "exec"))
 
+IMG_SIZE = int(os.environ.get("REFERENCE_SUITE_IMG_SIZE", IMG_SIZE))
 DATA_ROOT = Path("work")
 SEMANTIC_ROOT = DATA_ROOT / "semantic_gt"
 HYBRID_DIR = REFERENCE / "Hybrid-Segmentor"
@@ -44,15 +49,16 @@ def recompute_forward(forward, x):
     return forward(x)
 
 
-def configure(folder, batch, workers):
+def configure(folder, batch, workers, img_size):
     global OUT_DIR, BEST_PT, LAST_PT, HISTORY_CSV, TEST_CLASS_CSV, TEST_SUMMARY_CSV, TEST_CM_CSV
-    global TEST_PRED_DIR, BATCH_SIZE, NUM_WORKERS
+    global TEST_PRED_DIR, BATCH_SIZE, NUM_WORKERS, IMG_SIZE
     OUT_DIR = folder
     BEST_PT, LAST_PT, HISTORY_CSV = (folder / f for f in ("best.pt", "last.pt", "history.csv"))
     TEST_CLASS_CSV, TEST_SUMMARY_CSV, TEST_CM_CSV = (
         folder / f for f in ("test_class_metrics.csv", "test_summary.csv", "test_confusion_matrix.csv"))
     TEST_PRED_DIR = folder / "test_pred_semantic_masks"
     BATCH_SIZE, NUM_WORKERS = batch, workers
+    IMG_SIZE = img_size
 
 
 def resume_if_available(model, optimizer, scheduler):

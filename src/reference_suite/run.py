@@ -15,6 +15,8 @@ REFERENCE = PROJECT / "실행실습/실험코드_참고용"
 RUNTIME = HERE.parent / "five/.runtime"
 WORK = HERE.parent / "segformer_reference/work"
 YOLO_BASE = PROJECT.parent / "Practical_3/YOLO model/yolov8s-seg.pt"
+DEFAULT_IMG_SIZE = 960
+IMG_SIZE_ENV = "REFERENCE_SUITE_IMG_SIZE"
 MODELS = {"deeplab": "DeepLabv3Plus", "segformer": "SegFormer_B2",
           "unet": "UnetPlusPlus_ResNet34_960", "yolo": "YOLOv8s_Seg_rerun_20261111",
           "hybrid": "Hybrid_Segmentor_960_final"}
@@ -28,6 +30,7 @@ import comparison_experiment as ref
 
 ref.DATA_ROOT = Path("work")
 ref.SEMANTIC_ROOT = Path("work/semantic_gt")
+ref.IMG_SIZE = int(os.environ.get(IMG_SIZE_ENV, DEFAULT_IMG_SIZE))
 
 
 def load_source(filename, name, edits):
@@ -50,6 +53,8 @@ def configure(args, folder):
 
     onoff.DATA_ROOT = ref.DATA_ROOT
     onoff.GT_ROOT = ref.SEMANTIC_ROOT
+    os.environ[IMG_SIZE_ENV] = str(args.img_size)
+    ref.IMG_SIZE = args.img_size
     ref.WORKERS = args.workers
     onoff.OUT_ROOT = folder / "onoff"
     torch.hub.set_dir(str(WORK / "torch"))
@@ -66,16 +71,19 @@ def configure(args, folder):
              "psutil.Process().memory_info().peak_wset / 1024**3"),
             ('ROOT / "model_comparison" / "dataset"', 'Path("work")'),
             ('ROOT / "model_comparison" / "semantic_gt"', 'Path("work/semantic_gt")'),
+            ('print("[Data] train=3973 val=40 test=40, 960 px, 4 classes"',
+             'print(f"[Data] train=3973 val=40 test=40, {IMG_SIZE} px, 4 classes"'),
             ("if not args.resume and (LAST.exists() or BEST.exists()):",
              "if not args.resume and LAST.exists():")])
         unet.OUT = folder
+        unet.IMG_SIZE = args.img_size
         unet.BEST, unet.LAST, unet.HISTORY = (folder / f for f in ("best.pt", "last.pt", "history.csv"))
         unet.PRED_DIR = folder / "test_pred_semantic_masks"
         return ref, onoff, unet
     if args.model == "hybrid":
         import hybrid_reference as hybrid
         torch.set_float32_matmul_precision("high")
-        hybrid.configure(folder, args.batch, args.workers)
+        hybrid.configure(folder, args.batch, args.workers, args.img_size)
         onoff.import_source = lambda *unused: hybrid
         return ref, onoff, hybrid
     if args.model == "yolo":
@@ -92,6 +100,7 @@ def configure(args, folder):
         yolo.BEST_PT, yolo.LAST_PT = (yolo.WEIGHTS_DIR / f for f in ("best.pt", "last.pt"))
         yolo.EVAL_DIR = folder / "common_semantic_eval"
         yolo.BATCH, yolo.WORKERS, yolo.INITIAL_WEIGHTS = args.batch, args.workers, YOLO_BASE
+        yolo.IMG_SIZE = args.img_size
         onoff.import_source = lambda *unused: yolo
         return ref, onoff, yolo
     return ref, onoff, ref
@@ -155,7 +164,7 @@ def train_yolo(yolo):
     class ResumableYOLO(YOLO):
         def train(self, **kwargs):
             if kwargs.get("resume"):
-                kwargs.update(data=str(yolo.DATA_YAML), save_dir=str(yolo.RUN_DIR.resolve()))
+                kwargs.update(data=str(yolo.DATA_YAML), save_dir=str(yolo.RUN_DIR.resolve()), imgsz=yolo.IMG_SIZE)
             return super().train(trainer=AtomicTrainer, **kwargs)
 
     yolo.YOLO = ResumableYOLO
@@ -215,6 +224,7 @@ def run_model(args, folder, ref, onoff, source):
     scores = read_rows(folder / "onoff" / name / "onoff_test_summary_val_thresholds.csv")
     config = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
     result = dict(model=name, train_images=3973, test_images=40, batch=args.batch, workers=args.workers,
+                  img_size=args.img_size,
                   mIoU=float(pixel["mIoU"]), Dice=float(pixel["Dice"]),
                   macro_F1=sum(float(row["f1"]) for row in scores) / len(scores),
                   source_overlap=config["source_overlap"])
@@ -233,7 +243,7 @@ def data_settings(args):
     overlap = {split: {row["source_id"]: source_counts[row["source_id"]] for row in rows
                        if row["split"] == split and row["source_id"] in source_counts}
                for split in ("val", "test")}
-    return dict(batch=args.batch, workers=args.workers, counts=dict(counts), source_overlap=overlap,
+    return dict(batch=args.batch, workers=args.workers, img_size=args.img_size, counts=dict(counts), source_overlap=overlap,
                 manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest())
 
 
@@ -244,13 +254,17 @@ def worker(args, folder):
     ref, onoff, source = configure(args, folder)
     ref.verify_dataset_counts()
     config = data_settings(args)
+    print(f"Input: {args.img_size}×{args.img_size}", flush=True)
     if args.stage == "check":
         check_models(args, ref, source)
         print(f"[READY] {MODELS[args.model]}", flush=True)
         return
     settings = folder / "settings.json"
-    if settings.exists() and json.loads(settings.read_text(encoding="utf-8")) != config:
-        raise ValueError("저장된 배치·워커·데이터 설정이 다릅니다. 기존 설정 또는 새 --run 이름을 사용하세요.")
+    if settings.exists():
+        saved = json.loads(settings.read_text(encoding="utf-8"))
+        saved.setdefault("img_size", 960)  # 옵션 추가 전의 실행은 항상 960이었다.
+        if saved != config:
+            raise ValueError("저장된 해상도·배치·워커·데이터 설정이 다릅니다. 기존 설정 또는 새 --run 이름을 사용하세요.")
     if (folder / "summary.json").exists():
         print(f"[SKIP] {MODELS[args.model]} 시험 완료", flush=True)
         return
@@ -280,6 +294,8 @@ def check_models(args, ref, source):
         loader = DataLoader(dataset, batch_size=args.batch, num_workers=args.workers, drop_last=True)
         sample = next(iter(loader))
         images = sample[0] if kind == "hybrid" else sample["image"]
+        if tuple(images.shape[-2:]) != (args.img_size, args.img_size):
+            raise RuntimeError(f"데이터 로더 입력 크기 불일치: {tuple(images.shape)}")
         print(f"DataLoader: workers={args.workers}, batch_shape={tuple(images.shape)}", flush=True)
 
 
@@ -290,7 +306,11 @@ def main():
     parser.add_argument("--run", default="reference-3973")
     parser.add_argument("--batch", type=int, default=2)
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--img-size", type=int, default=DEFAULT_IMG_SIZE,
+                        help=f"정사각형 입력의 한 변 픽셀 수 (기본 {DEFAULT_IMG_SIZE}, 32의 배수)")
     args = parser.parse_args()
+    if args.img_size < 32 or args.img_size % 32 != 0:
+        parser.error("--img-size는 32 이상의 32의 배수로 지정하세요.")
     if Path(args.run).name != args.run or args.run in (".", "..") or args.batch < 1 or args.workers < 0:
         parser.error("단일 실행 폴더 이름, 양수 배치, 0 이상의 워커를 지정하세요.")
     root = HERE / "runs" / args.run
@@ -300,7 +320,7 @@ def main():
     for model in MODELS:
         command = [sys.executable, "-B", "-u", str(Path(__file__).resolve()), args.stage,
                    "--model", model, "--run", args.run, "--batch", str(args.batch),
-                   "--workers", str(args.workers)]
+                   "--workers", str(args.workers), "--img-size", str(args.img_size)]
         subprocess.run(command, check=True)
     if args.stage == "run":
         results = [json.loads((root / n / "summary.json").read_text(encoding="utf-8")) for n in MODELS.values()]
