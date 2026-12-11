@@ -1,6 +1,6 @@
 # Practical_3의 CUDA PyTorch 환경에 추가한 패키지
 segmentation-models-pytorch==0.5.0
-timm==1.0.22
+timm==1.0.25
 safetensors==0.6.2
 huggingface-hub==0.36.0
 transformers==4.57.3
