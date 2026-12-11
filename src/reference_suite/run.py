@@ -16,6 +16,7 @@ RUNTIME = HERE.parent / "five/.runtime"
 WORK = HERE.parent / "segformer_reference/work"
 YOLO_BASE = PROJECT.parent / "Practical_3/YOLO model/yolov8s-seg.pt"
 DEFAULT_IMG_SIZE = 960
+MAX_EPOCHS = 30
 IMG_SIZE_ENV = "REFERENCE_SUITE_IMG_SIZE"
 MODELS = {"deeplab": "DeepLabv3Plus", "segformer": "SegFormer_B2",
           "unet": "UnetPlusPlus_ResNet34_960", "yolo": "YOLOv8s_Seg_rerun_20261111",
@@ -55,6 +56,7 @@ def configure(args, folder):
     onoff.GT_ROOT = ref.SEMANTIC_ROOT
     os.environ[IMG_SIZE_ENV] = str(args.img_size)
     ref.IMG_SIZE = args.img_size
+    ref.EPOCHS = MAX_EPOCHS
     ref.WORKERS = args.workers
     onoff.OUT_ROOT = folder / "onoff"
     torch.hub.set_dir(str(WORK / "torch"))
@@ -84,6 +86,7 @@ def configure(args, folder):
         import hybrid_reference as hybrid
         torch.set_float32_matmul_precision("high")
         hybrid.configure(folder, args.batch, args.workers, args.img_size)
+        hybrid.EPOCHS = MAX_EPOCHS
         onoff.import_source = lambda *unused: hybrid
         return ref, onoff, hybrid
     if args.model == "yolo":
@@ -101,6 +104,7 @@ def configure(args, folder):
         yolo.EVAL_DIR = folder / "common_semantic_eval"
         yolo.BATCH, yolo.WORKERS, yolo.INITIAL_WEIGHTS = args.batch, args.workers, YOLO_BASE
         yolo.IMG_SIZE = args.img_size
+        yolo.EPOCHS = MAX_EPOCHS
         onoff.import_source = lambda *unused: yolo
         return ref, onoff, yolo
     return ref, onoff, ref
@@ -194,7 +198,7 @@ def run_model(args, folder, ref, onoff, source):
         if not trained.exists():
             source.evaluate_best = lambda: None
             source.train(argparse.Namespace(batch_size=args.batch, workers=args.workers, accum_steps=2,
-                                            epochs=60, patience=8, lr=1.5e-4,
+                                            epochs=MAX_EPOCHS, patience=8, lr=1.5e-4,
                                             resume=source.LAST.exists(), stop_after_epoch=None))
             save_json({"checkpoint": source.BEST.name}, trained)
         evaluate()
@@ -243,7 +247,8 @@ def data_settings(args):
     overlap = {split: {row["source_id"]: source_counts[row["source_id"]] for row in rows
                        if row["split"] == split and row["source_id"] in source_counts}
                for split in ("val", "test")}
-    return dict(batch=args.batch, workers=args.workers, img_size=args.img_size, counts=dict(counts), source_overlap=overlap,
+    return dict(batch=args.batch, workers=args.workers, img_size=args.img_size, epochs=MAX_EPOCHS,
+                counts=dict(counts), source_overlap=overlap,
                 manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest())
 
 
@@ -263,8 +268,9 @@ def worker(args, folder):
     if settings.exists():
         saved = json.loads(settings.read_text(encoding="utf-8"))
         saved.setdefault("img_size", 960)  # 옵션 추가 전의 실행은 항상 960이었다.
+        saved.setdefault("epochs", 60)  # 이전 체크포인트에는 60에포크 스케줄이 저장돼 있다.
         if saved != config:
-            raise ValueError("저장된 해상도·배치·워커·데이터 설정이 다릅니다. 기존 설정 또는 새 --run 이름을 사용하세요.")
+            raise ValueError("저장된 에포크·해상도·배치·워커·데이터 설정이 다릅니다. 새 --run 이름을 사용하세요.")
     if (folder / "summary.json").exists():
         print(f"[SKIP] {MODELS[args.model]} 시험 완료", flush=True)
         return
