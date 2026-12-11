@@ -16,7 +16,7 @@ RUNTIME = HERE.parent / "five/.runtime"
 WORK = HERE.parent / "segformer_reference/work"
 YOLO_BASE = PROJECT.parent / "Practical_3/YOLO model/yolov8s-seg.pt"
 DEFAULT_IMG_SIZE = 960
-MAX_EPOCHS = 30
+DEFAULT_EPOCHS = 30
 IMG_SIZE_ENV = "REFERENCE_SUITE_IMG_SIZE"
 MODELS = {"deeplab": "DeepLabv3Plus", "segformer": "SegFormer_B2",
           "unet": "UnetPlusPlus_ResNet34_960", "yolo": "YOLOv8s_Seg_rerun_20261111",
@@ -56,7 +56,7 @@ def configure(args, folder):
     onoff.GT_ROOT = ref.SEMANTIC_ROOT
     os.environ[IMG_SIZE_ENV] = str(args.img_size)
     ref.IMG_SIZE = args.img_size
-    ref.EPOCHS = MAX_EPOCHS
+    ref.EPOCHS = args.epochs
     ref.WORKERS = args.workers
     onoff.OUT_ROOT = folder / "onoff"
     torch.hub.set_dir(str(WORK / "torch"))
@@ -86,7 +86,7 @@ def configure(args, folder):
         import hybrid_reference as hybrid
         torch.set_float32_matmul_precision("high")
         hybrid.configure(folder, args.batch, args.workers, args.img_size)
-        hybrid.EPOCHS = MAX_EPOCHS
+        hybrid.EPOCHS = args.epochs
         onoff.import_source = lambda *unused: hybrid
         return ref, onoff, hybrid
     if args.model == "yolo":
@@ -104,7 +104,7 @@ def configure(args, folder):
         yolo.EVAL_DIR = folder / "common_semantic_eval"
         yolo.BATCH, yolo.WORKERS, yolo.INITIAL_WEIGHTS = args.batch, args.workers, YOLO_BASE
         yolo.IMG_SIZE = args.img_size
-        yolo.EPOCHS = MAX_EPOCHS
+        yolo.EPOCHS = args.epochs
         onoff.import_source = lambda *unused: yolo
         return ref, onoff, yolo
     return ref, onoff, ref
@@ -198,7 +198,7 @@ def run_model(args, folder, ref, onoff, source):
         if not trained.exists():
             source.evaluate_best = lambda: None
             source.train(argparse.Namespace(batch_size=args.batch, workers=args.workers, accum_steps=2,
-                                            epochs=MAX_EPOCHS, patience=8, lr=1.5e-4,
+                                            epochs=args.epochs, patience=8, lr=1.5e-4,
                                             resume=source.LAST.exists(), stop_after_epoch=None))
             save_json({"checkpoint": source.BEST.name}, trained)
         evaluate()
@@ -228,7 +228,7 @@ def run_model(args, folder, ref, onoff, source):
     scores = read_rows(folder / "onoff" / name / "onoff_test_summary_val_thresholds.csv")
     config = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
     result = dict(model=name, train_images=3973, test_images=40, batch=args.batch, workers=args.workers,
-                  img_size=args.img_size,
+                  img_size=args.img_size, epochs=args.epochs,
                   mIoU=float(pixel["mIoU"]), Dice=float(pixel["Dice"]),
                   macro_F1=sum(float(row["f1"]) for row in scores) / len(scores),
                   source_overlap=config["source_overlap"])
@@ -247,7 +247,7 @@ def data_settings(args):
     overlap = {split: {row["source_id"]: source_counts[row["source_id"]] for row in rows
                        if row["split"] == split and row["source_id"] in source_counts}
                for split in ("val", "test")}
-    return dict(batch=args.batch, workers=args.workers, img_size=args.img_size, epochs=MAX_EPOCHS,
+    return dict(batch=args.batch, workers=args.workers, img_size=args.img_size, epochs=args.epochs,
                 counts=dict(counts), source_overlap=overlap,
                 manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest())
 
@@ -260,6 +260,7 @@ def worker(args, folder):
     ref.verify_dataset_counts()
     config = data_settings(args)
     print(f"Input: {args.img_size}×{args.img_size}", flush=True)
+    print(f"Max epochs: {args.epochs}", flush=True)
     if args.stage == "check":
         check_models(args, ref, source)
         print(f"[READY] {MODELS[args.model]}", flush=True)
@@ -314,7 +315,11 @@ def main():
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--img-size", type=int, default=DEFAULT_IMG_SIZE,
                         help=f"정사각형 입력의 한 변 픽셀 수 (기본 {DEFAULT_IMG_SIZE}, 32의 배수)")
+    parser.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS,
+                        help=f"모델별 최대 학습 에포크 (기본 {DEFAULT_EPOCHS})")
     args = parser.parse_args()
+    if args.epochs < 1:
+        parser.error("--epochs는 1 이상이어야 합니다.")
     if args.img_size < 32 or args.img_size % 32 != 0:
         parser.error("--img-size는 32 이상의 32의 배수로 지정하세요.")
     if Path(args.run).name != args.run or args.run in (".", "..") or args.batch < 1 or args.workers < 0:
@@ -326,7 +331,8 @@ def main():
     for model in MODELS:
         command = [sys.executable, "-B", "-u", str(Path(__file__).resolve()), args.stage,
                    "--model", model, "--run", args.run, "--batch", str(args.batch),
-                   "--workers", str(args.workers), "--img-size", str(args.img_size)]
+                   "--workers", str(args.workers), "--img-size", str(args.img_size),
+                   "--epochs", str(args.epochs)]
         subprocess.run(command, check=True)
     if args.stage == "run":
         results = [json.loads((root / n / "summary.json").read_text(encoding="utf-8")) for n in MODELS.values()]
