@@ -1,5 +1,6 @@
 """참고 코드의 DeepLabv3+와 SegFormer-B2 학습에 에포크 재개를 추가한다."""
 import random
+import os
 
 import numpy as np
 import pandas as pd
@@ -28,10 +29,17 @@ def train(ref, kind, name, folder, batch, workers, builder):
     folder.mkdir(parents=True, exist_ok=True)
     last = folder / "last.pt"
     best = folder / "best.pt"
+    variant = os.environ.get("REFERENCE_SUITE_VARIANT", "baseline")
+    final_epoch = ref.EPOCHS
+    if variant == "representative":
+        from ablation import result_folder
+        baseline_history = pd.read_csv(result_folder("baseline", kind) / "history.csv")
+        final_epoch = int(baseline_history["epoch"].max())
+        matched_epoch = int(baseline_history.loc[baseline_history["val_mIoU"].idxmax(), "epoch"])
     state = torch.load(last, map_location="cpu", weights_only=False) if last.exists() else None
     if state is not None:
         pd.DataFrame(state["history"]).to_csv(folder / "history.csv", index=False, encoding="utf-8-sig")
-        if state["epoch"] >= ref.EPOCHS or state["bad_epochs"] >= ref.PATIENCE:
+        if state["epoch"] >= final_epoch or (variant != "representative" and state["bad_epochs"] >= ref.PATIENCE):
             return best
     ref.set_seed(ref.SEED)
     lr = ref.DEEPLAB_LR if kind == "deeplab" else ref.SEGFORMER_LR
@@ -50,7 +58,11 @@ def train(ref, kind, name, folder, batch, workers, builder):
         restore_rng(state["rng"])
         del state
         print(f"[Resume] {name} epoch {first}", flush=True)
-    train_data = DataLoader(ref.ConcreteDataset("train", training=True), batch_size=batch, shuffle=True,
+    dataset = ref.ConcreteDataset("train", training=True)
+    if variant == "representative":
+        from priority import representative_images
+        dataset.images = representative_images(dataset.images, ref.DATA_ROOT / "manifest.csv", folder)
+    train_data = DataLoader(dataset, batch_size=batch, shuffle=True,
                             num_workers=workers, pin_memory=True, persistent_workers=bool(workers),
                             drop_last=True)
     valid_data = DataLoader(ref.ConcreteDataset("val"), batch_size=1, num_workers=workers,
@@ -60,7 +72,8 @@ def train(ref, kind, name, folder, batch, workers, builder):
         from segmentation_models_pytorch.decoders.deeplabv3.decoder import ASPPPooling
 
         pooled_norms = [layer[2] for layer in model.decoder.modules() if isinstance(layer, ASPPPooling)]
-    for epoch in range(first, ref.EPOCHS + 1):
+    updates = history[-1]["updates"] if variant == "steps" and history else 0
+    for epoch in range(first, final_epoch + 1):
         model.train()
         # 전역 평균 풀링 뒤 1×1 특징에는 단일 샘플의 배치 통계를 사용할 수 없다.
         for layer in pooled_norms:
@@ -76,16 +89,26 @@ def train(ref, kind, name, folder, batch, workers, builder):
             if not torch.isfinite(loss):
                 raise RuntimeError(f"Non-finite loss: {loss.item()}")
             scaler.scale(loss).backward()
+            old_scale = scaler.get_scale() if variant == "steps" else None
             scaler.step(optimizer)
             scaler.update()
+            if variant == "steps" and scaler.get_scale() >= old_scale:
+                from priority import SNAPSHOTS, validate_snapshot
+                updates += 1
+                if updates in SNAPSHOTS:
+                    validate_snapshot(ref, model, valid_data.dataset, folder, updates)
             losses.append(loss.item())
             if step % 200 == 0:
                 print(f"{name} epoch={epoch}/{ref.EPOCHS} step={step}/{len(train_data)} "
                       f"loss={np.mean(losses[-200:]):.5f}", flush=True)
         scheduler.step()
         miou = ref.validate(model, valid_data, kind)
+        if variant == "representative" and epoch == matched_epoch:
+            save_file(dict(model=model.state_dict(), epoch=epoch, best_mIoU=miou), folder / "matched.pt")
         history.append(dict(epoch=epoch, loss=float(np.mean(losses)), val_mIoU=miou,
                             lr=optimizer.param_groups[0]["lr"], batch=batch))
+        if variant == "steps":
+            history[-1]["updates"] = updates
         if miou > best_miou:
             best_miou, bad_epochs = miou, 0
             save_file(dict(model=model.state_dict(), epoch=epoch, best_mIoU=miou), best)
@@ -96,6 +119,6 @@ def train(ref, kind, name, folder, batch, workers, builder):
                        best_miou=best_miou, bad_epochs=bad_epochs, history=history, rng=rng_state()), last)
         pd.DataFrame(history).to_csv(folder / "history.csv", index=False, encoding="utf-8-sig")
         print(f"[Checkpoint] {name} epoch={epoch} val_mIoU={miou:.5f}", flush=True)
-        if bad_epochs >= ref.PATIENCE:
+        if variant != "representative" and bad_epochs >= ref.PATIENCE:
             break
     return best

@@ -45,6 +45,21 @@ if VARIANT == "augment":
 
     ref.augmentation = augment
 
+if VARIANT == "patch50":
+    from priority import defect_patch
+    reference_augmentation = ref.augmentation
+
+    def patch_augmentation(image, mask):
+        image, mask = defect_patch(image, mask)
+        return reference_augmentation(image, mask)
+
+    ref.augmentation = patch_augmentation
+
+
+def crack_weighted_loss(logits, target):
+    weights = logits.new_tensor([1.0, 1.5, 1.0, 1.0])
+    ce = ref.F.cross_entropy(logits, target, weight=weights, ignore_index=ref.IGNORE_INDEX)
+    return ce + 0.5 * ref.dice_loss(logits, target)
 
 def dice_weighted_loss(logits, target):
     ce = ref.F.cross_entropy(logits, target, ignore_index=ref.IGNORE_INDEX)
@@ -77,6 +92,8 @@ def configure(args, folder):
     ref.WORKERS = args.workers
     if VARIANT == "loss":
         ref.segmentation_loss = dice_weighted_loss
+    elif VARIANT == "crack15":
+        ref.segmentation_loss = crack_weighted_loss
     onoff.OUT_ROOT = folder / "onoff"
     torch.hub.set_dir(str(SHARED_WORK / "torch"))
     if args.model == "segformer":
@@ -170,6 +187,25 @@ def train_yolo(yolo):
     from ultralytics.models.yolo.segment import SegmentationTrainer
 
     class AtomicTrainer(SegmentationTrainer):
+        def build_dataset(self, img_path, mode="train", batch=None):
+            # 960 학습 실험에서도 체크포인트 선택에 쓰는 검증 영상은 640으로 유지한다.
+            if VARIANT == "train960" and mode == "val":
+                from copy import copy
+                original = self.args
+                self.args = copy(original)
+                self.args.imgsz = 640
+                try:
+                    return super().build_dataset(img_path, mode, batch)
+                finally:
+                    self.args = original
+            return super().build_dataset(img_path, mode, batch)
+
+        def get_validator(self):
+            validator = super().get_validator()
+            if VARIANT == "train960":
+                validator.args.imgsz = 640
+            return validator
+
         def save_model(self):
             last, best = self.last, self.best
             self.last, self.best = last.with_suffix(".tmp"), best.with_suffix(".tmp")
@@ -212,7 +248,9 @@ def run_model(args, folder, ref, onoff, source):
         ref.OUT_ROOT = folder.parent
         builder = ref.build_deeplab if kind == "deeplab" else ref.build_segformer
         best = folder / "best.pt"
-        if not trained.exists():
+        if args.weights_from:
+            best = args.weights_from
+        elif not trained.exists():
             checkpoints.train(ref, kind, name, folder, args.batch, args.workers, builder)
             save_json({"checkpoint": best.name}, trained)
         torch.cuda.empty_cache()
@@ -222,20 +260,32 @@ def run_model(args, folder, ref, onoff, source):
         source.verify_data()
         source.set_seed()
         evaluate = source.evaluate_best
-        if not trained.exists():
+        if args.weights_from:
+            state = torch.load(args.weights_from, map_location="cpu", weights_only=False)
+            assert state["model_name"] == name and state["img_size"] == 640
+            model = source.build_model(pretrained=False)
+            model.load_state_dict(state["model"])
+            source.test_pixel_metrics(model)
+            source.test_onoff(model)
+        elif not trained.exists():
             source.evaluate_best = lambda: None
             source.train(argparse.Namespace(batch_size=args.batch, workers=args.workers, accum_steps=2,
                                             epochs=args.epochs, patience=8, lr=1.5e-4,
                                             resume=source.LAST.exists(), stop_after_epoch=None))
             save_json({"checkpoint": source.BEST.name}, trained)
-        evaluate()
+        if not args.weights_from:
+            evaluate()
     elif kind == "yolo":
         yolo = source
         yolo.check_data()
-        if not trained.exists():
+        if args.weights_from:
+            yolo.BEST_PT = args.weights_from
+        elif not trained.exists():
             train_yolo(yolo)
             save_json({"checkpoint": yolo.BEST_PT.name}, trained)
         torch.cuda.empty_cache()
+        if VARIANT == "train960":
+            yolo.IMG_SIZE = 640
         yolo.evaluate()
         onoff.evaluate_model(name, onoff.infer_yolo())
         pixels = yolo.EVAL_DIR / "test_summary_common.csv"
@@ -262,6 +312,8 @@ def run_model(args, folder, ref, onoff, source):
                   source_overlap=config["source_overlap"])
     if TRAIN_COUNT == 3918:
         result["variant"] = VARIANT
+    if args.weights_from or VARIANT == "train960":
+        result["inference_size"] = source.IMG_SIZE
     save_json(result, folder / "summary.json")
     print(f"[DONE] {folder / 'summary.json'}", flush=True)
 
@@ -302,6 +354,10 @@ def worker(args, folder):
     if TRAIN_COUNT == 3973:
         ref.verify_dataset_counts()
     config = data_settings(args)
+    if args.weights_from:
+        with args.weights_from.open("rb") as stream:
+            config["weights_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+        config["weights_from"] = str(args.weights_from)
     print(f"Input: {args.img_size}×{args.img_size}", flush=True)
     print(f"Max epochs: {args.epochs}", flush=True)
     if args.stage == "check":
@@ -354,6 +410,7 @@ def main():
     parser.add_argument("stage", choices=("check", "run"))
     parser.add_argument("--model", choices=("all", *MODELS), default="all")
     parser.add_argument("--run", default="reference-3973")
+    parser.add_argument("--weights-from", type=Path, help="학습 없이 평가할 체크포인트의 절대 경로")
     parser.add_argument("--batch", type=int, default=2)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--img-size", type=int, default=DEFAULT_IMG_SIZE,
@@ -361,6 +418,8 @@ def main():
     parser.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS,
                         help=f"모델별 최대 학습 에포크 (기본 {DEFAULT_EPOCHS})")
     args = parser.parse_args()
+    if args.weights_from and args.model not in ("unet", "yolo", "segformer"):
+        parser.error("--weights-from은 단일 U-Net++, YOLO 또는 SegFormer 평가에 사용합니다.")
     if args.epochs < 1:
         parser.error("--epochs는 1 이상이어야 합니다.")
     if args.img_size < 32 or args.img_size % 32 != 0:
